@@ -1,5 +1,6 @@
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.database import AsyncSessionLocal
 from app.core.sources import SOURCE_LABELS
@@ -15,15 +16,42 @@ def _get_embedder():
     return _embedder
 
 
-async def store_resume(user_id: str, raw_text: str) -> None:
-    """이력서를 청킹 + 임베딩하여 PostgreSQL(pgvector)에 저장한다."""
+async def create_resume_tables(conn: AsyncConnection) -> None:
+    """이력서 조각 테이블과 인덱스를 만든다."""
+    await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    await conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS resume_chunks (
+            id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            user_id     TEXT NOT NULL,
+            document_id BIGINT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            content     TEXT NOT NULL,
+            embedding   vector(768) NOT NULL,
+            UNIQUE (document_id, chunk_index)
+        )
+    """))
+    await conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS idx_resume_chunks_user
+        ON resume_chunks (user_id)
+    """))
+    await conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS idx_resume_chunks_vec
+        ON resume_chunks USING hnsw (embedding vector_cosine_ops)
+    """))
+
+
+async def store_resume(user_id: str, document_id: int, raw_text: str) -> None:
+    """문서를 청킹 + 임베딩하여 저장한다. 같은 문서의 기존 조각만 교체한다."""
     embedder = _get_embedder()
 
-    # 기존 데이터 삭제
     async with AsyncSessionLocal() as session:
+        # 같은 문서의 기존 조각 삭제
         await session.execute(
-            text("DELETE FROM resume_chunks WHERE user_id = :uid"),
-            {"uid": user_id},
+            text(
+                "DELETE FROM resume_chunks "
+                "WHERE user_id = :uid AND document_id = :document_id"
+            ),
+            {"uid": user_id, "document_id": document_id},
         )
 
         # 텍스트 청킹
@@ -35,12 +63,15 @@ async def store_resume(user_id: str, raw_text: str) -> None:
             embedding = embedder.embed(chunk)
             await session.execute(
                 text(
-                    "INSERT INTO resume_chunks (id, user_id, content, embedding) "
-                    "VALUES (:id, :uid, :content, :embedding)"
+                    "INSERT INTO resume_chunks "
+                    "(user_id, document_id, chunk_index, content, embedding) "
+                    "VALUES (:uid, :document_id, :chunk_index, :content, "
+                    "CAST(:embedding AS vector))"
                 ),
                 {
-                    "id": f"{user_id}_chunk_{i}",
                     "uid": user_id,
+                    "document_id": document_id,
+                    "chunk_index": i,
                     "content": chunk,
                     "embedding": str(embedding),
                 },
@@ -49,23 +80,43 @@ async def store_resume(user_id: str, raw_text: str) -> None:
         await session.commit()
 
 
-async def query_resume(user_id: str, search_query: str, n_results: int = 3) -> str:
-    """PostgreSQL resumes 테이블에서 이력서 청크를 유사도 검색한다."""
+async def delete_resume(user_id: str, document_id: int) -> None:
+    """문서 하나의 조각을 모두 지운다. 이미 없으면 아무 일도 하지 않는다."""
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            text(
+                "DELETE FROM resume_chunks "
+                "WHERE user_id = :uid AND document_id = :document_id"
+            ),
+            {"uid": user_id, "document_id": document_id},
+        )
+        await session.commit()
+
+
+async def query_resume(
+    user_id: str, document_ids: list[int], search_query: str, n_results: int = 3
+) -> str:
+    """사용자가 고른 문서의 조각 안에서만 유사도 검색한다."""
+    if not document_ids:
+        return ""
+
     embedder = _get_embedder()
     query_embedding = embedder.embed(search_query)
 
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             text(
-                "SELECT content, 1 - (embedding <=> :embedding::vector) AS similarity "
+                "SELECT content, 1 - (embedding <=> CAST(:embedding AS vector)) AS similarity "
                 "FROM resume_chunks "
                 "WHERE user_id = :uid "
-                "ORDER BY embedding <=> :embedding::vector "
+                "AND document_id = ANY(CAST(:document_ids AS BIGINT[])) "
+                "ORDER BY embedding <=> CAST(:embedding AS vector) "
                 "LIMIT :limit"
             ),
             {
                 "embedding": str(query_embedding),
                 "uid": user_id,
+                "document_ids": document_ids,
                 "limit": n_results,
             },
         )
@@ -96,7 +147,7 @@ async def query_crawled_data(search_query: str, sources: list[str], n_results: i
                 f"FROM job_descriptions "
                 f"WHERE source IN ({source_placeholders}) "
                 f"AND embedding IS NOT NULL "
-                f"ORDER BY embedding <=> :embedding::vector "
+                f"ORDER BY embedding <=> CAST(:embedding AS vector) "
                 f"LIMIT :limit"
             ),
             {
@@ -129,9 +180,9 @@ async def search_candidates(query: str, top_k: int = 5) -> list[dict]:
         result = await session.execute(
             text(
                 "SELECT user_id, content, "
-                "1 - (embedding <=> :embedding::vector) AS similarity "
+                "1 - (embedding <=> CAST(:embedding AS vector)) AS similarity "
                 "FROM resume_chunks "
-                "ORDER BY embedding <=> :embedding::vector "
+                "ORDER BY embedding <=> CAST(:embedding AS vector) "
                 "LIMIT :limit"
             ),
             {
