@@ -47,7 +47,6 @@ jsonschema-specifications==2025.9.1
 kubernetes==35.0.0
 langchain==0.3.0
 langchain-core==0.3.63
-langchain-openai==0.2.0
 langchain-text-splitters==0.3.8
 langsmith==0.1.147
 markdown-it-py==4.2.0
