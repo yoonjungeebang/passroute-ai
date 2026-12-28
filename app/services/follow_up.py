@@ -221,8 +221,8 @@ async def _search_context(request: FollowUpRequest) -> tuple[str, str]:
 
     # 이력서 검색
     resume_task = (
-        query_resume(request.user_id, search_query)
-        if request.user_id
+        query_resume(request.user_id, request.document_ids, search_query)
+        if request.user_id and request.document_ids
         else _noop()
     )
 
