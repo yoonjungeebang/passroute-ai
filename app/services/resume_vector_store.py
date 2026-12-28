@@ -125,7 +125,7 @@ async def query_resume(
     if not rows:
         return ""
 
-    return "\n".join(f"- {row.content[:300]}" for row in rows)
+    return "\n".join(f"- {row.content}" for row in rows)
 
 
 async def query_crawled_data(search_query: str, sources: list[str], n_results: int = 3) -> str:
