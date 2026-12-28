@@ -24,9 +24,9 @@ Python 3.12, FastAPI AI 서버.
 - Mock은 외부 API처럼 직접 띄울 수 없는 것에만 쓴다.
 
 ## CI/CD
-- CI(`ci.yml`)는 `main`·`develop` 푸시와 PR에서 자동으로 실행된다.
+- CI(`ci.yml`)는 `main`·`develop` 푸시와 PR에서 자동으로 실행된다. 최상위 문서와 `docs/`, `Dockerfile.base`만 바꾼 푸시에서는 실행되지 않는다.
 - CD(`cd.yml`)는 수동으로 실행한다. 사용자가 요청하지 않으면 실행하지 않는다. 브랜치의 최신 CI가 성공이 아니면 중단된다.
-- `Dockerfile.base`나 `requirements.txt`가 바뀌면 `build-base.yml`이 베이스 이미지를 자동으로 빌드한다.
+- `Dockerfile.base`나 `requirements.txt`가 바뀐 커밋이 `main`·`develop`에 들어가면 `build-base.yml`이 베이스 이미지를 자동으로 빌드한다.
 
 ## 커밋
 - 형식: `타입: 요약` (feat, fix, refactor, docs, test, chore, build, ci). 요약은 한국어로 쓴다.
