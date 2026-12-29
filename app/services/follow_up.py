@@ -14,6 +14,24 @@ logger = logging.getLogger(__name__)
 
 _client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
 
+# 모델이 답하기 전에 생각하는 분량도 이 한도에 포함된다
+_MAX_TOKENS = 4096
+
+# 코드 블록이나 설명을 붙이지 않고 이 형식의 JSON만 답하도록 API에서 강제한다
+_OUTPUT_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        "type": "object",
+        "properties": {
+            "has_follow_up": {"type": "boolean"},
+            "follow_up_question": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "reason": {"type": "string"},
+        },
+        "required": ["has_follow_up", "follow_up_question", "reason"],
+        "additionalProperties": False,
+    },
+}
+
 # ──────────────────────────────────────────────
 # 프롬프트
 # ──────────────────────────────────────────────
@@ -210,8 +228,8 @@ def _format_crawled_data(crawled_data: dict[str, str]) -> str:
     return "\n\n".join(parts)
 
 
-async def _noop() -> str:
-    return ""
+async def _provided(context: str) -> str:
+    return context
 
 
 async def _search_context(request: FollowUpRequest) -> tuple[str, str]:
@@ -223,20 +241,15 @@ async def _search_context(request: FollowUpRequest) -> tuple[str, str]:
     resume_task = (
         query_resume(request.user_id, request.document_ids, search_query)
         if request.user_id and request.document_ids
-        else _noop()
+        else _provided("")
     )
 
     # 크롤링 데이터: 백엔드가 직접 전달했으면 사용, 아니면 pgvector 검색
     if request.crawled_data:
-        crawled_context = _format_crawled_data(request.crawled_data)
-        resume_context = await resume_task
-        if isinstance(resume_context, Exception):
-            logger.warning("이력서 검색 실패: %s", resume_context)
-            resume_context = ""
-        return resume_context, crawled_context
-
-    sources = _SOURCE_FILTER.get(request.interview_type, JD_SOURCES)
-    crawled_task = query_crawled_data(search_query, sources)
+        crawled_task = _provided(_format_crawled_data(request.crawled_data))
+    else:
+        sources = _SOURCE_FILTER.get(request.interview_type, JD_SOURCES)
+        crawled_task = query_crawled_data(search_query, sources)
 
     results = await asyncio.gather(resume_task, crawled_task, return_exceptions=True)
 
@@ -244,9 +257,9 @@ async def _search_context(request: FollowUpRequest) -> tuple[str, str]:
     crawled_context = results[1] if not isinstance(results[1], Exception) else ""
 
     if isinstance(results[0], Exception):
-        logger.warning("이력서 검색 실패: %s", results[0])
+        logger.error("이력서 검색 실패: %s", results[0])
     if isinstance(results[1], Exception):
-        logger.warning("크롤링 데이터 검색 실패: %s", results[1])
+        logger.error("크롤링 데이터 검색 실패: %s", results[1])
 
     return resume_context, crawled_context
 
@@ -269,14 +282,21 @@ async def generate_follow_up(request: FollowUpRequest) -> FollowUpResponse:
     try:
         response = await _client.messages.create(
             model=settings.ANTHROPIC_MODEL,
-            max_tokens=512,
-            temperature=0.7,
+            max_tokens=_MAX_TOKENS,
+            output_config={"format": _OUTPUT_FORMAT},
             system=system_prompt,
             messages=[
                 {"role": "user", "content": user_message},
             ],
         )
-        content = response.content[0].text
+        if response.stop_reason == "max_tokens":
+            logger.error("꼬리 질문 응답 잘림: 출력 한도 %d토큰 초과", _MAX_TOKENS)
+            return FollowUpResponse(has_follow_up=False, reason="AI 응답 잘림")
+        if response.stop_reason == "refusal":
+            logger.error("꼬리 질문 생성 거절: 모델이 답변을 거절함")
+            return FollowUpResponse(has_follow_up=False, reason="AI 응답 거절")
+        # 생각하는 과정(thinking 블록)이 앞에 올 수 있어 글이 담긴 블록만 읽는다
+        content = "".join(block.text for block in response.content if block.type == "text")
         if not content:
             raise ValueError("Empty response content")
         parsed = json.loads(content.strip())

@@ -18,6 +18,7 @@ else:
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=settings.SQL_ECHO,
+    hide_parameters=True,  # 오류 로그에 사용자 ID와 임베딩 값이 남지 않게 한다
     pool_size=10,
     max_overflow=20,
     pool_pre_ping=True,
