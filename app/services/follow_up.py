@@ -12,7 +12,8 @@ from app.services.tts_service import synthesize_and_upload
 
 logger = logging.getLogger(__name__)
 
-_client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+# 백엔드가 120초에 포기하므로 재시도까지 합쳐 그 전에 끝낸다
+_client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY, timeout=30.0, max_retries=1)
 
 # 모델이 답하기 전에 생각하는 분량도 이 한도에 포함된다
 _MAX_TOKENS = 4096
